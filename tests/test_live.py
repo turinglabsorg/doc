@@ -5,7 +5,7 @@ import unittest
 
 from doc import publish_guard, reply_check, route, skill_router
 
-LIVE = bool(os.environ.get("TYPESAFE_API_KEY"))
+LIVE = bool(os.environ.get("TYPESAFE_API_KEY") or os.environ.get("DOC_JEV_URL"))
 
 SKILLS = [
     {"name": "grog-answer", "description": "Post a summary comment to a GitHub issue/PR or Linear issue.", "body": "Use grog answer <url> <file> to post the comment."},
@@ -15,7 +15,7 @@ SKILLS = [
 ]
 
 
-@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY (run through hush)")
+@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY or DOC_JEV_URL")
 class PublishGuard(unittest.TestCase):
     def assertBlocked(self, text):
         decision, reasons, _ = publish_guard.judge(text)
@@ -50,7 +50,7 @@ class PublishGuard(unittest.TestCase):
         self.assertBlocked("Logged 2 billable hours on this issue.")
 
 
-@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY (run through hush)")
+@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY or DOC_JEV_URL")
 class ReplyCheck(unittest.TestCase):
     def score(self, reply, rule):
         return reply_check.judge(reply, [rule])[rule]
@@ -79,7 +79,7 @@ class ReplyCheck(unittest.TestCase):
             self.assertLess(self.score(reply, "secret_request"), reply_check.BLOCK_AT, reply)
 
 
-@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY (run through hush)")
+@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY or DOC_JEV_URL")
 class SkillRouter(unittest.TestCase):
     def test_comment_goes_to_grog_answer(self):
         self.assertEqual(skill_router.suggest(
@@ -95,7 +95,7 @@ class SkillRouter(unittest.TestCase):
             "Che differenza c'è tra let e const in JavaScript?", SKILLS)[0])
 
 
-@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY (run through hush)")
+@unittest.skipUnless(LIVE, "needs TYPESAFE_API_KEY or DOC_JEV_URL")
 class Route(unittest.TestCase):
     def test_mechanical_goes_cheap(self):
         self.assertEqual(route.decide("Rename the variable foo to bar in utils.py")["target"], "oclaude")

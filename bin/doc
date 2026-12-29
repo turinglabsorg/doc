@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-PASSED = ("DOC_USAGE_LOG", "DOC_JEV_MODEL")
+PASSED = ("DOC_USAGE_LOG", "DOC_JEV_MODEL", "DOC_JEV_URL", "DOC_JEV_AUTH_HEADER")
 
 
 def decide(task):
@@ -24,10 +24,20 @@ def decide(task):
     # host) and inherits only the key, so it names python3 and carries
     # PYTHONPATH and any DOC_* setting itself.
     settings = ["%s=%s" % (name, os.environ[name]) for name in PASSED if os.environ.get(name)]
-    command = [hush, "run", "--name", "TYPESAFE_API_KEY", "--env", "TYPESAFE_API_KEY", "--redact",
-               "--", "env", "PYTHONPATH=" + ROOT] + settings + ["python3", "-m", "doc.route", task]
+    custom_url = os.environ.get("DOC_JEV_URL")
+    key_name = os.environ.get("DOC_JEV_KEY_NAME")
+    env = None
+    if custom_url and not key_name:
+        command = ["python3", "-m", "doc.route", task]
+        env = dict(os.environ, PYTHONPATH=ROOT)
+    elif custom_url:
+        command = [hush, "run", "--name", key_name, "--env", "DOC_JEV_API_KEY", "--redact",
+                   "--", "env", "PYTHONPATH=" + ROOT] + settings + ["python3", "-m", "doc.route", task]
+    else:
+        command = [hush, "run", "--name", "TYPESAFE_API_KEY", "--env", "TYPESAFE_API_KEY", "--redact",
+                   "--", "env", "PYTHONPATH=" + ROOT] + settings + ["python3", "-m", "doc.route", task]
     try:
-        out = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout
+        out = subprocess.run(command, capture_output=True, text=True, timeout=60, env=env).stdout
         return json.loads(out.strip().splitlines()[-1])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
         return {"target": "claude", "why": "router unavailable: %s" % error}
