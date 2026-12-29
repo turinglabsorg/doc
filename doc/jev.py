@@ -1,9 +1,15 @@
-"""Minimal TypeSafe System One client: stdlib only, so it runs on the host
-and inside the scott container alike. The key comes from TYPESAFE_API_KEY,
-which hush injects (`hush run --name TYPESAFE_API_KEY --env TYPESAFE_API_KEY`)."""
+"""Minimal System One client: stdlib only, so it runs on the host and inside
+the scott container alike.
+
+Defaults to TypeSafe Cloud (`https://api.typesafe.ai/v1/systemone`,
+`TYPESAFE_API_KEY` injected via hush). Setting `DOC_JEV_URL` points it at any
+System One compatible server (such as oMLX), with `DOC_JEV_MODEL`, optional
+`DOC_JEV_API_KEY`, and `DOC_JEV_AUTH_HEADER` (`bearer` or `x-api-key`).
+"""
 
 import json
 import os
+import re
 import ssl
 import time
 import urllib.error
@@ -12,6 +18,8 @@ import urllib.request
 API = "https://api.typesafe.ai/v1/systemone"
 MODEL = os.environ.get("DOC_JEV_MODEL", "jev-1.13.0")
 USAGE_LOG = os.path.expanduser(os.environ.get("DOC_USAGE_LOG", "~/.cache/doc/usage.jsonl"))
+AUTH_HEADERS = ("bearer", "x-api-key")
+_BAD_URL_CHARS = re.compile(r"[\s\x00-\x1f\x7f]")
 
 
 class JevError(Exception):
@@ -28,26 +36,51 @@ def _ssl_context():
     return ctx
 
 
+def endpoint():
+    """Resolve (url, model, headers) from environment, keeping TypeSafe's key
+    isolated from custom endpoints."""
+    raw_url = (os.environ.get("DOC_JEV_URL") or "").strip()
+    url = raw_url or API
+    if not url.startswith(("http://", "https://")) or _BAD_URL_CHARS.search(url):
+        raise JevError("DOC_JEV_URL must be an http:// or https:// URL")
+    is_default = (url == API)
+    model = (os.environ.get("DOC_JEV_MODEL") or MODEL or "jev-1.13.0").strip()
+    if not model:
+        raise JevError("DOC_JEV_MODEL is empty")
+    auth_header = (os.environ.get("DOC_JEV_AUTH_HEADER") or "bearer").strip().lower()
+    if auth_header not in AUTH_HEADERS:
+        raise JevError("unsupported DOC_JEV_AUTH_HEADER: %s" % auth_header)
+    if is_default:
+        key = (os.environ.get("DOC_JEV_API_KEY") or os.environ.get("TYPESAFE_API_KEY") or "").strip()
+        if not key:
+            raise JevError("TYPESAFE_API_KEY is not set: run through hush")
+    else:
+        key = (os.environ.get("DOC_JEV_API_KEY") or "").strip()
+    headers = {"Content-Type": "application/json"}
+    if key:
+        if auth_header == "x-api-key":
+            headers["x-api-key"] = key
+        else:
+            headers["Authorization"] = "Bearer " + key
+    return url, model, headers
+
+
 def ask(state, questions, timeout=10.0, purpose=""):
-    key = os.environ.get("TYPESAFE_API_KEY")
-    if not key:
-        raise JevError("TYPESAFE_API_KEY is not set: run through hush")
-    body = json.dumps({"model": MODEL, "state": state, "questions": questions}).encode()
-    request = urllib.request.Request(
-        API,
-        data=body,
-        method="POST",
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-    )
+    url, model, headers = endpoint()
+    body = json.dumps({"model": model, "state": state, "questions": questions}).encode()
+    request = urllib.request.Request(url, data=body, method="POST", headers=headers)
+    ctx = _ssl_context() if url.startswith("https://") else None
     started = time.time()
     try:
-        with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:
+        with urllib.request.urlopen(request, timeout=timeout, context=ctx) as response:
             data = json.load(response)
     except urllib.error.HTTPError as error:
         raise JevError("HTTP %s" % error.code) from None
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise JevError(str(error)) from None
-    _log_usage(purpose, data.get("usage", {}), time.time() - started)
+    if not isinstance(data, dict) or not isinstance(data.get("answers"), dict):
+        raise JevError("invalid System One response")
+    _log_usage(purpose, data.get("usage") or {}, time.time() - started)
     return data["answers"]
 
 

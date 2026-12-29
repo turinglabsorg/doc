@@ -1,7 +1,9 @@
 #!/bin/sh
-# Run a doc hook (publish_guard, reply_check, skill_router) with the TypeSafe
-# key injected by hush. Without hush or python3 the hook checks nothing and
-# exits 0: a missing tool never breaks a session.
+# Run a doc hook (publish_guard, reply_check, skill_router) with the System One
+# key injected by hush (TYPESAFE_API_KEY by default, or DOC_JEV_KEY_NAME when
+# DOC_JEV_URL points at a custom server; keyless custom endpoints run directly).
+# Without hush or python3 the hook checks nothing and exits 0: a missing tool
+# never breaks a session.
 #
 # Everything after `--` runs wherever hush runs, which may be another machine
 # than this script (a container forwarding hush to its host shares only the
@@ -29,14 +31,30 @@ if [ "$hook" = publish_guard ] && ! printf '%s' "$payload" | grep -Eq \
     exit 0
 fi
 
-hush_bin="$(command -v hush 2>/dev/null)"
-[ -n "$hush_bin" ] || { [ -x "$HOME/.local/bin/hush" ] && hush_bin="$HOME/.local/bin/hush"; }
-[ -n "$hush_bin" ] || exit 0
 set -- PYTHONPATH="$root"
-for name in DOC_USAGE_LOG DOC_SKILL_SEEN_DIR DOC_JEV_MODEL DOC_RULES; do
+for name in DOC_USAGE_LOG DOC_SKILL_SEEN_DIR DOC_JEV_MODEL DOC_JEV_URL DOC_JEV_AUTH_HEADER DOC_RULES; do
     eval "value=\${$name-}"
     [ -n "$value" ] && set -- "$@" "$name=$value"
 done
+
+if [ -n "${DOC_JEV_URL-}" ]; then
+    if [ -n "${DOC_JEV_KEY_NAME-}" ]; then
+        hush_bin="$(command -v hush 2>/dev/null)"
+        [ -n "$hush_bin" ] || { [ -x "$HOME/.local/bin/hush" ] && hush_bin="$HOME/.local/bin/hush"; }
+        [ -n "$hush_bin" ] || exit 0
+        printf '%s' "$payload" | "$hush_bin" run --name "$DOC_JEV_KEY_NAME" --env DOC_JEV_API_KEY --redact -- \
+            env "$@" sh -c \
+            'command -v python3 >/dev/null || { cat >/dev/null; exit 0; }; exec python3 -m "doc.$0"' "$hook"
+    else
+        command -v python3 >/dev/null 2>&1 || exit 0
+        printf '%s' "$payload" | env "$@" python3 -m "doc.$hook"
+    fi
+    exit $?
+fi
+
+hush_bin="$(command -v hush 2>/dev/null)"
+[ -n "$hush_bin" ] || { [ -x "$HOME/.local/bin/hush" ] && hush_bin="$HOME/.local/bin/hush"; }
+[ -n "$hush_bin" ] || exit 0
 printf '%s' "$payload" | "$hush_bin" run --name TYPESAFE_API_KEY --env TYPESAFE_API_KEY --redact -- \
     env "$@" sh -c \
     'command -v python3 >/dev/null || { cat >/dev/null; exit 0; }; exec python3 -m "doc.$0"' "$hook"

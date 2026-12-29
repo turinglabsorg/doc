@@ -581,5 +581,161 @@ class OwnerRules(unittest.TestCase):
             ("effort", "comment"), ("process_log", "comment"), ("billing", "comment")})
 
 
+
+class CustomSystemOneEndpoint(unittest.TestCase):
+    """DOC_JEV_URL, DOC_JEV_MODEL, DOC_JEV_API_KEY, DOC_JEV_AUTH_HEADER."""
+
+    def test_default_requires_typesafe_key_and_uses_bearer(self):
+        from doc import jev
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(jev.JevError):
+                jev.endpoint()
+        with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "ts-secret"}, clear=True):
+            url, model, headers = jev.endpoint()
+            self.assertEqual(url, jev.API)
+            self.assertEqual(model, jev.MODEL)
+            self.assertEqual(headers, {"Content-Type": "application/json", "Authorization": "Bearer ts-secret"})
+
+    def test_custom_url_allows_keyless_and_never_leaks_typesafe_key(self):
+        from doc import jev
+        with mock.patch.dict(os.environ, {
+            "TYPESAFE_API_KEY": "ts-cloud-only",
+            "DOC_JEV_URL": "http://127.0.0.1:8000/v1/systemone",
+            "DOC_JEV_MODEL": "mlx-community--clef-flash-4bit",
+        }, clear=True):
+            url, model, headers = jev.endpoint()
+            self.assertEqual(url, "http://127.0.0.1:8000/v1/systemone")
+            self.assertEqual(model, "mlx-community--clef-flash-4bit")
+            self.assertEqual(headers, {"Content-Type": "application/json"})
+            self.assertNotIn("Authorization", headers)
+            self.assertNotIn("x-api-key", headers)
+
+    def test_custom_url_supports_bearer_and_x_api_key(self):
+        from doc import jev
+        with mock.patch.dict(os.environ, {
+            "DOC_JEV_URL": "https://mac.local:8888/v1/systemone",
+            "DOC_JEV_MODEL": "clef",
+            "DOC_JEV_API_KEY": "local-key",
+        }, clear=True):
+            _, _, headers = jev.endpoint()
+            self.assertEqual(headers["Authorization"], "Bearer local-key")
+        with mock.patch.dict(os.environ, {
+            "DOC_JEV_URL": "https://mac.local:8888/v1/systemone",
+            "DOC_JEV_MODEL": "clef",
+            "DOC_JEV_API_KEY": "local-key",
+            "DOC_JEV_AUTH_HEADER": "x-api-key",
+        }, clear=True):
+            _, _, headers = jev.endpoint()
+            self.assertEqual(headers["x-api-key"], "local-key")
+            self.assertNotIn("Authorization", headers)
+
+    def test_invalid_url_or_auth_header_rejected(self):
+        from doc import jev
+        with mock.patch.dict(os.environ, {"DOC_JEV_URL": "ftp://bad/v1/systemone"}, clear=True):
+            with self.assertRaises(jev.JevError):
+                jev.endpoint()
+        with mock.patch.dict(os.environ, {"DOC_JEV_URL": "http://127.0.0.1/v1/systemone", "DOC_JEV_AUTH_HEADER": "basic"}, clear=True):
+            with self.assertRaises(jev.JevError):
+                jev.endpoint()
+
+    def test_custom_http_server_roundtrip_and_doc_hook(self):
+        import http.server
+        import threading
+        from doc import jev
+
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                seen.append({
+                    "path": self.path,
+                    "auth": self.headers.get("Authorization"),
+                    "x_api_key": self.headers.get("x-api-key"),
+                    "body": body,
+                })
+                answers = {name: {"noul": 0.95} for name in body["questions"]}
+                resp = json.dumps({"answers": answers, "usage": {"input_tokens": 42}}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{port}/v1/systemone"
+            with tempfile.TemporaryDirectory() as tmp:
+                log_path = os.path.join(tmp, "usage.jsonl")
+                with mock.patch.object(jev, "USAGE_LOG", log_path), mock.patch.dict(os.environ, {
+                    "DOC_JEV_URL": url,
+                    "DOC_JEV_MODEL": "mlx-community--clef-flash-4bit",
+                    "DOC_JEV_API_KEY": "secret-token",
+                    "DOC_JEV_AUTH_HEADER": "x-api-key",
+                    "TYPESAFE_API_KEY": "must-not-leak",
+                }, clear=True):
+                    answers = jev.ask({"reply": "test"}, {"effort": jev.noul("Effort?")}, purpose="test_custom")
+                self.assertEqual(answers["effort"]["noul"], 0.95)
+                self.assertEqual(seen[-1]["path"], "/v1/systemone")
+                self.assertIsNone(seen[-1]["auth"])
+                self.assertEqual(seen[-1]["x_api_key"], "secret-token")
+                self.assertEqual(seen[-1]["body"]["model"], "mlx-community--clef-flash-4bit")
+
+                # Exercise bin/doc-hook with custom URL (no hush needed!)
+                hook_path = os.path.join(os.path.dirname(__file__), "..", "bin", "doc-hook")
+                payload = {"last_assistant_message": "Ci vorranno circa due giorni di sviluppo per completare la migrazione."}
+                hook_env = {
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": tmp,
+                    "DOC_JEV_URL": url,
+                    "DOC_JEV_MODEL": "mlx-community--clef-flash-4bit",
+                    "DOC_USAGE_LOG": log_path,
+                }
+                proc = subprocess.run([hook_path, "reply_check"], input=json.dumps(payload).encode(),
+                                      capture_output=True, env=hook_env, check=True, timeout=10)
+                decision = json.loads(proc.stdout.decode("utf-8"))
+                self.assertEqual(decision["decision"], "block")
+                self.assertEqual(seen[-1]["body"]["model"], "mlx-community--clef-flash-4bit")
+                self.assertIsNone(seen[-1]["auth"])
+                self.assertIsNone(seen[-1]["x_api_key"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_doc_hook_passes_custom_settings_through_hush_when_key_name_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mark = os.path.join(tmp, "hush.args")
+            fake = os.path.join(tmp, "hush")
+            with open(fake, "w") as f:
+                f.write('#!/bin/sh\nprintf "%s\\n" "$@" >> "$MARK"\ncat >/dev/null\n')
+            os.chmod(fake, 0o755)
+            hook_path = os.path.join(os.path.dirname(__file__), "..", "bin", "doc-hook")
+            env = {
+                "PATH": tmp + ":/usr/bin:/bin",
+                "HOME": tmp,
+                "MARK": mark,
+                "DOC_JEV_URL": "https://mac.tailf55be0.ts.net:8888/v1/systemone",
+                "DOC_JEV_MODEL": "mlx-community--clef-flash-4bit",
+                "DOC_JEV_AUTH_HEADER": "x-api-key",
+                "DOC_JEV_KEY_NAME": "OMLX_API_KEY",
+            }
+            subprocess.run([hook_path, "reply_check"], input=b'{"session_id":"s"}', env=env, check=True, timeout=10)
+            with open(mark) as f:
+                args = f.read().splitlines()
+            self.assertIn("--name", args)
+            self.assertEqual(args[args.index("--name") + 1], "OMLX_API_KEY")
+            self.assertEqual(args[args.index("--env") + 1], "DOC_JEV_API_KEY")
+            self.assertIn("DOC_JEV_URL=https://mac.tailf55be0.ts.net:8888/v1/systemone", args)
+            self.assertIn("DOC_JEV_MODEL=mlx-community--clef-flash-4bit", args)
+            self.assertIn("DOC_JEV_AUTH_HEADER=x-api-key", args)
+
+
 if __name__ == "__main__":
     unittest.main()

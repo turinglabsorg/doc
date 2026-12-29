@@ -16,3 +16,4 @@
 - Before committing, run the offline tests and the live tests through hush, and
   exercise each changed hook through `bin/doc-hook` with a realistic payload.
 - Code, docs and commit messages in English.
+- Custom System One endpoints (`DOC_JEV_URL`, `DOC_JEV_MODEL`, `DOC_JEV_API_KEY`, `DOC_JEV_AUTH_HEADER`, `DOC_JEV_KEY_NAME`) are supported alongside TypeSafe Cloud; `TYPESAFE_API_KEY` must never be sent to a non-TypeSafe `DOC_JEV_URL`.

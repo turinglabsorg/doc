@@ -85,10 +85,22 @@ changed hooks for review, or use `/hooks`. Hermes asks once per hook at its firs
 interactive start (or `hermes --accept-hooks`). Grok needs nothing: it reads the Claude
 Code settings unless `[compat.claude] hooks = false` is set in `~/.grok/config.toml`.
 
-`DOC_USAGE_LOG`, `DOC_SKILL_SEEN_DIR`, `DOC_JEV_MODEL` and `DOC_RULES` override the defaults;
-`bin/doc-hook` and `bin/doc` pass them through `hush run`, whose child otherwise
-inherits only the key. The child may run on the host of a container, so these paths
-must exist there.
+`DOC_USAGE_LOG`, `DOC_SKILL_SEEN_DIR`, `DOC_JEV_MODEL`, `DOC_JEV_URL`, `DOC_JEV_AUTH_HEADER`
+and `DOC_RULES` override the defaults; `bin/doc-hook` and `bin/doc` pass them through
+`hush run`, whose child otherwise inherits only the key. The child may run on the host of
+a container, so these paths must exist there.
+
+## Custom System One servers
+
+By default `doc` calls TypeSafe Cloud (`https://api.typesafe.ai/v1/systemone`) with
+`TYPESAFE_API_KEY`. To run against any System One compatible server (for example a local
+oMLX instance serving `mlx-community/clef-flash-4bit`), set:
+
+- `DOC_JEV_URL`: full System One endpoint URL (e.g. `https://mac.tailf55be0.ts.net:8888/v1/systemone`)
+- `DOC_JEV_MODEL`: model ID served by that endpoint (e.g. `mlx-community--clef-flash-4bit`)
+- `DOC_JEV_API_KEY`: optional API key (never falls back to `TYPESAFE_API_KEY` when `DOC_JEV_URL` is custom; omit for keyless local endpoints)
+- `DOC_JEV_AUTH_HEADER`: `bearer` (default, sends `Authorization: Bearer …`) or `x-api-key`
+- `DOC_JEV_KEY_NAME`: optional hush secret name for `bin/doc-hook` and `bin/doc`, injected as `DOC_JEV_API_KEY` via `hush run --redact` (when omitted with `DOC_JEV_URL`, hooks run Python directly without `hush`)
 
 ## Tests
 
